@@ -678,8 +678,8 @@
   if (M && M.poses && $("#mascot")) {
     var dock = $("#mascot"), mImg = $("#mImg"), mBubble = $("#mBubble"), mText = $("#mText"), mCta = $("#mCta");
     var curPose = "idle", bubbleTimer = 0, sectionTimer = 0, lastSection = "__init__", dismissed = false, shown = false;
-    /* On a phone the bubble covers real content, so keep it short and never open it over the first screen */
-    var small = window.matchMedia("(max-width: 560px)").matches;
+    /* On a phone, or a landscape phone, the bubble covers real content, so keep it short and never open it over the first screen */
+    var small = window.matchMedia("(max-width: 560px), (max-height: 520px)").matches;
     try { dismissed = localStorage.getItem("akj-mascot") === "off"; } catch (e) { /* ignore */ }
 
     Object.keys(M.poses).forEach(function (k) { var pre = new Image(); pre.src = M.poses[k]; });

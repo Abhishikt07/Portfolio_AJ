@@ -117,6 +117,9 @@ body {
   text-rendering: optimizeLegibility;
   overflow-x: hidden;
 }
+/* Decorative layers (the folders dealing in, the portrait bleed, transforms during the build) can stick out sideways for a
+   moment. A phone then widens its layout to fit them and zooms the whole page out, so clip them where the page never scrolls. */
+main { overflow-x: clip; }
 /* Quiet ambient light, so the glass has something to catch */
 body::before {
   content: "";
@@ -219,7 +222,7 @@ img { max-width: 100%; display: block; }
 }
 .btn:active { transform: scale(.97); }
 .btn-lg { min-height: 52px; padding: 0 24px; border-radius: 16px; font-size: 16px; }
-.btn-icon { width: 44px; padding: 0; }
+.btn-icon { width: 44px; padding: 0; flex: none; }
 .btn-amber { background: var(--amber); color: var(--on-amber); }
 .btn-glass {
   background: var(--glass); border-color: var(--glass-edge);
@@ -248,7 +251,8 @@ kbd {
   .hdr { background: var(--sheet); -webkit-backdrop-filter: none; backdrop-filter: none; }
 }
 .hdr.is-scrolled { box-shadow: inset 0 1px 0 var(--glass-hi), var(--sh-bar); }
-.brand { display: flex; align-items: center; gap: 12px; min-width: 0; }
+/* The padding and the matching negative margin give the home link a 44px touch area without moving anything */
+.brand { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 2px; margin: -2px; }
 .logo {
   display: grid; place-items: center; width: 40px; height: 40px; flex: none;
   border-radius: 12px; background: var(--amber); color: var(--on-amber);
@@ -262,7 +266,7 @@ kbd {
 .mnav {
   position: sticky; top: 84px; z-index: 39;
   display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none;
-  margin: 6px 12px 0; padding: 6px; border-radius: 18px;
+  margin: 6px 12px 0; padding: 4px; border-radius: 18px;
   background: var(--bar); border: 1px solid var(--glass-edge);
   -webkit-backdrop-filter: blur(var(--blur)) saturate(180%); backdrop-filter: blur(var(--blur)) saturate(180%);
   box-shadow: inset 0 1px 0 var(--glass-hi);
@@ -276,7 +280,7 @@ kbd {
   transition: transform 420ms var(--spring), opacity 220ms ease, visibility 0s linear 420ms;
 }
 .mnav a {
-  flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 14px;
+  flex: none; display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 14px;
   border-radius: 14px; font: 500 13px var(--mono); color: var(--fg-2);
   transition: background-color 200ms ease, color 200ms ease;
 }
@@ -318,17 +322,31 @@ kbd {
 .hero-copy { display: flex; flex-direction: column; align-items: flex-start; padding-top: 8px; }
 .hero-copy .display { margin: 16px 0 24px; font-size: clamp(36px, 5vw, 64px); }
 .cta { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
+/* The widest words of the display headings need about 8.2em, so on the narrowest phones the type follows the screen width
+   (below this the page used to grow wider than the screen and the browser zoomed it out) */
+@media (max-width: 400px) {
+  .display { font-size: clamp(24px, 8.6vw, 34px); }
+  .hero-copy .display { font-size: clamp(25px, 9.3vw, 36px); }
+}
 .now { display: flex; align-items: center; gap: 10px; margin: 24px 0 0; font-size: 14px; color: var(--fg-2); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 4px color-mix(in srgb, var(--green) 22%, transparent); }
 
-/* --fo is the vertical step between stacked folders. Phones scale the stage down, so they get a larger step
-   to keep every folder's visible strip a comfortable tap target (24px or more). */
-.stage-wrap { --stage-h: 612px; --fo: 35px; position: relative; width: 100%; height: calc(var(--stage-h) * var(--sc, 1)); }
+/* The stage is drawn at a fixed 600px and scaled down to fit narrow columns (--sc is 1 on desktop, about .6 on a phone).
+   Anything measured in stage pixels would shrink with it, so the tabs, the step between folders and the small labels
+   are derived from --sc: on screen a tab is never under 25px tall, a step is never under 35px, a label never under 9px.
+   At --sc 1 (desktop) every one of these resolves to the original size. */
+.stage-wrap {
+  --tab-h: max(26px, calc(25px / var(--sc, 1)));
+  --fo: max(35px, calc(35px / var(--sc, 1)));
+  --lab: max(11px, calc(9px / var(--sc, 1)));
+  --lab-tab: max(10.5px, calc(9px / var(--sc, 1)));
+  --stage-h: calc(612px + 4 * (var(--fo) - 35px));
+  position: relative; width: 100%; height: calc(var(--stage-h) * var(--sc, 1));
+}
 .stage {
   position: absolute; left: 0; top: 0; width: 600px; height: var(--stage-h);
   transform: scale(var(--sc, 1)); transform-origin: top left;
 }
-@media (max-width: 480px) { .stage-wrap { --stage-h: 664px; --fo: 50px; } }
 .word {
   position: absolute; top: 0; right: 0; white-space: nowrap;
   font: 900 152px/1 var(--display); font-stretch: 62%; letter-spacing: -.04em; text-transform: uppercase;
@@ -373,8 +391,8 @@ kbd {
    and a transparent box would steal clicks from the card behind it. Whatever you see under the pointer is what opens. */
 .folder {
   --fc: var(--f1);
-  position: absolute; left: calc(var(--i) * -15px); top: calc(var(--i) * var(--fo, 35px) - 26px);
-  width: 320px; height: 276px; padding: 0; margin: 0; background: none; border: 0; text-align: left; cursor: pointer;
+  position: absolute; left: calc(var(--i) * -15px); top: calc(var(--i) * var(--fo) - var(--tab-h));
+  width: 320px; height: calc(250px + var(--tab-h)); padding: 0; margin: 0; background: none; border: 0; text-align: left; cursor: pointer;
   border-radius: 26px; transform: rotate(-2deg); pointer-events: none;
   -webkit-tap-highlight-color: transparent;
   /* The folders are dealt onto the stack, back to front */
@@ -385,7 +403,7 @@ kbd {
 .folder:focus-visible { outline: none; }
 .folder:focus-visible .face { outline: 2px solid var(--amber); outline-offset: 3px; }
 .folder .face {
-  position: absolute; left: 0; right: 0; top: 26px; bottom: 0; display: block;
+  position: absolute; left: 0; right: 0; top: var(--tab-h); bottom: 0; display: block;
   border-radius: 26px; border: 1px solid var(--glass-edge);
   background: color-mix(in srgb, var(--fc) var(--face-a, 52%), transparent);
   -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%);
@@ -399,15 +417,15 @@ kbd {
 .folder.c1 { --fc: var(--f1); } .folder.c2 { --fc: var(--f2); } .folder.c3 { --fc: var(--f3); }
 .folder.c4 { --fc: var(--f4); } .folder.c5 { --fc: var(--f5); } .folder.c6 { --fc: var(--f6); }
 .folder .tab {
-  position: absolute; top: -26px; left: 18px; height: 26px; display: flex; align-items: center; padding: 0 12px;
+  position: absolute; top: calc(-1 * var(--tab-h)); left: 18px; height: var(--tab-h); display: flex; align-items: center; padding: 0 12px;
   border-radius: 10px 10px 0 0; background: color-mix(in srgb, var(--fc) 92%, #000);
-  font: 600 10.5px var(--mono); letter-spacing: .07em; text-transform: uppercase; color: #fff;
+  font: 600 var(--lab-tab) var(--mono); letter-spacing: .07em; text-transform: uppercase; color: #fff;
 }
 .folder .f-title {
   position: absolute; left: 22px; bottom: 20px; right: 22px;
   font: 800 20px/1.15 var(--display); font-stretch: 112%; letter-spacing: -.01em; color: #fff;
 }
-.folder .f-no { position: absolute; right: 22px; top: 18px; font: 500 11px var(--mono); letter-spacing: .07em; color: rgba(255, 255, 255, .72); }
+.folder .f-no { position: absolute; right: 22px; top: 18px; font: 500 var(--lab) var(--mono); letter-spacing: .07em; color: rgba(255, 255, 255, .72); }
 .folder:active .face { transform: scale(.985); }
 @media (hover: hover) and (pointer: fine) {
   .folder:hover .face { transform: translateY(-10px); }
@@ -416,7 +434,7 @@ kbd {
      through the gap it just left and make the card drop and lift again */
   .folder:hover .face::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 14px; }
 }
-.hint { position: absolute; left: 250px; bottom: 0; margin: 0; color: var(--fg-2); font-size: 11px; }
+.hint { position: absolute; left: 250px; bottom: 0; margin: 0; color: var(--fg-2); font-size: var(--lab, 11px); }
 
 /* Peek: the real screen inside a folder, shown on hover like a context preview */
 .peek {
@@ -558,6 +576,7 @@ kbd {
   font: 600 10.5px var(--mono); letter-spacing: .07em; text-transform: uppercase; color: var(--fg); white-space: nowrap;
 }
 @media (max-width: 560px) { .tag { height: 22px; top: -26px; padding: 0 9px; font-size: 9px; } }
+@media (max-width: 400px) { .stage-agent .l2 .tag, .stage-support .l3 .tag { left: auto; right: 10px; } }
 /* On the diagram the label sits inside the frame, top left */
 .stage-diagram .tag { left: 20px; top: 18px; z-index: 2; }
 @media (max-width: 560px) { .stage-diagram .tag { left: 14px; top: 14px; } }
@@ -897,7 +916,7 @@ kbd {
 }
 .m-bubble p { margin: 0; }
 .m-cta {
-  display: inline-flex; align-items: center; min-height: 36px; margin-top: 10px; padding: 0 14px;
+  display: inline-flex; align-items: center; min-height: 44px; margin-top: 8px; padding: 0 16px;
   border: 0; border-radius: 999px; background: var(--amber); color: var(--on-amber);
   font: 600 13px var(--body); cursor: pointer; text-decoration: none;
   transition: transform 140ms var(--ease-out), filter 200ms ease;
@@ -912,7 +931,18 @@ kbd {
 .m-x::after { content: ""; position: absolute; inset: -9px; }
 .mascot:hover .m-x, .mascot:focus-within .m-x { opacity: 1; }
 @media (hover: none) { .m-x { opacity: 1; } }
-@media (max-width: 560px) { .mascot { --mh: 118px; } }
+@media (max-width: 560px) { .mascot { --mh: 104px; } }
+
+/* Landscape phones are about 375 to 430px tall. A header, a chip row and a speech bubble would take nearly half of that,
+   so the chip row steps aside (the search button lists every section), the header slims down, and the mascot is smaller. */
+@media (max-height: 520px) and (orientation: landscape) {
+  .mnav { display: none; }
+  .hdr { top: 6px; margin-top: 6px; min-height: 52px; padding-block: 6px; border-radius: 18px; }
+  .hero { padding-top: 24px; }
+  .mascot { --mh: 92px; }
+}
+/* Landscape on a notched phone: keep the page out from under the sensor housing */
+body { padding-left: env(safe-area-inset-left, 0px); padding-right: env(safe-area-inset-right, 0px); }
 
 /* ---------- Reveal on scroll ---------- */
 @media (prefers-reduced-motion: no-preference) {
@@ -973,6 +1003,8 @@ kbd {
   #sw { position: absolute; left: 0; top: 0; width: 100%; z-index: 30; overflow: hidden; pointer-events: none; contain: layout style; }
   .sw-cur { --c: var(--sq1); position: absolute; left: 0; top: 0; opacity: 0; transition: opacity 220ms ease; will-change: transform; }
   .sw-cur.on { opacity: 1; }
+  /* An agent that is only waiting is quieter than one at work, so it never fights the text it happens to hover over */
+  .sw-cur.on.idle { opacity: .62; }
   .sw-cur svg {
     display: block; margin: -1px 0 0 -1px; fill: var(--c); stroke: var(--bg); stroke-width: 1.3; stroke-linejoin: round;
     filter: drop-shadow(0 3px 4px rgba(0, 0, 0, .3)); transform-origin: 1px 1px; transition: transform 140ms var(--ease-out);
