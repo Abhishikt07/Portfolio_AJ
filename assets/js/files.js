@@ -203,4 +203,12 @@
     var svg = root.querySelector(".diagram");
     if (svg && PF.reduce && svg.pauseAnimations) { svg.setCurrentTime(1.6); svg.pauseAnimations(); }
   };
+  /* The packets are SMIL animations, which run on the main thread and repaint the panel every frame. They are held still
+     while the panel slides in and whenever it is closed, so opening a file stays light. Reduced motion keeps them frozen. */
+  PF.holdDiagram = function (root, hold) {
+    var svg = root && root.querySelector(".diagram");
+    if (!svg || !svg.pauseAnimations) return;
+    if (hold) svg.pauseAnimations();
+    else if (!PF.reduce) svg.unpauseAnimations();
+  };
 })();

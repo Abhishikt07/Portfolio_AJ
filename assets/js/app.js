@@ -86,28 +86,7 @@
   window.addEventListener("resize", fit);
   fit();
 
-  /* Pointer tilt: eased, fine pointers only, off for reduced motion */
-  if (fine && !reduce) {
-    var stage = $("#stage");
-    var rx = 0, ry = 0, tx = 0, ty = 0, raf = 0;
-    var loop = function () {
-      rx += (tx - rx) * 0.08;
-      ry += (ty - ry) * 0.08;
-      stack.style.setProperty("--rx", rx.toFixed(2) + "deg");
-      stack.style.setProperty("--ry", ry.toFixed(2) + "deg");
-      raf = (Math.abs(tx - rx) > 0.01 || Math.abs(ty - ry) > 0.01) ? requestAnimationFrame(loop) : 0;
-    };
-    stage.addEventListener("pointermove", function (e) {
-      var r = stage.getBoundingClientRect();
-      ty = ((e.clientX - r.left) / r.width - 0.5) * 10;
-      tx = -((e.clientY - r.top) / r.height - 0.5) * 8;
-      if (!raf) raf = requestAnimationFrame(loop);
-    });
-    stage.addEventListener("pointerleave", function () {
-      tx = 0; ty = 0;
-      if (!raf) raf = requestAnimationFrame(loop);
-    });
-  }
+  /* The stack deliberately has no pointer tilt: moving targets are hard to click (see the stylesheet). */
 
   /* Peek: hover a folder to see the real screen inside it, like a context preview */
   var peek = $("#peek"), peekImg = $("#peekImg"), peekTitle = $("#peekTitle"), peekMeta = $("#peekMeta"), peekTimer = 0;
@@ -238,7 +217,7 @@
 
   /* ---------- Drawer: a sheet you can drag ---------- */
   var dBody = $("#dBody"), dKind = $("#dKind"), dHead = $("#dHead");
-  var lastFocus = null, closeTimer = 0, dSpring = null;
+  var lastFocus = null, closeTimer = 0, diagTimer = 0, dSpring = null;
   var mqSheet = window.matchMedia("(max-width: 700px)");   // a bottom sheet on phones, a side panel elsewhere
 
   var dAxis = function () { return mqSheet.matches ? "y" : "x"; };
@@ -273,7 +252,8 @@
       var ordered = s.shots.filter(function (x) { return x.w / x.h <= 1.8; }).concat(s.shots.filter(function (x) { return x.w / x.h > 1.8; }));
       html += '<h3 class="d-h">Screens</h3><div class="d-shots">' + ordered.map(function (sh) {
         var ratio = sh.w / sh.h;
-        return '<figure class="d-shot' + (ratio > 1.8 ? " wide" : "") + '"><button class="shot" type="button" data-shot="' + esc(s.id) + ":" + esc(sh.id) + '" aria-label="Enlarge: ' + esc(sh.alt) + '">' +
+        /* A single screen has the whole row to itself instead of sitting beside an empty cell */
+        return '<figure class="d-shot' + (ratio > 1.8 || ordered.length === 1 ? " wide" : "") + '"><button class="shot" type="button" data-shot="' + esc(s.id) + ":" + esc(sh.id) + '" aria-label="Enlarge: ' + esc(sh.alt) + '">' +
           '<img src="' + esc(sh.src) + '" width="' + sh.w + '" height="' + sh.h + '" style="aspect-ratio:' + Math.max(ratio, 0.8).toFixed(3) + '" alt="" loading="lazy" decoding="async"></button>' +
           "<figcaption>" + esc(sh.caption) + "</figcaption></figure>";
       }).join("") + "</div>";
@@ -303,6 +283,12 @@
     dKind.textContent = "File " + s.file + " · " + s.kind;
     dBody.innerHTML = drawerHTML(s);
     if (PF.settleDiagram) PF.settleDiagram(dBody);
+    /* Anything that animates inside the panel waits until the panel has landed */
+    clearTimeout(diagTimer);
+    if (PF.holdDiagram) {
+      PF.holdDiagram(dBody, true);
+      diagTimer = setTimeout(function () { PF.holdDiagram(dBody, false); }, reduce ? 0 : 620);
+    }
     dBody.scrollTop = 0;
     drawer.hidden = false; scrim.hidden = false;
     void drawer.offsetWidth;
@@ -312,6 +298,8 @@
   }
 
   function finishClose() {
+    clearTimeout(diagTimer);
+    if (PF.holdDiagram) PF.holdDiagram(dBody, true);
     /* No transition for this step: the drawer is already off screen, we are only tidying state */
     drawer.classList.add("no-anim");
     drawer.classList.remove("on", "dragging");

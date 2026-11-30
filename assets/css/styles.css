@@ -106,7 +106,7 @@
 /* ---------- Base ---------- */
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
-html { scroll-behavior: smooth; scroll-padding-top: 104px; -webkit-text-size-adjust: 100%; }
+html { scroll-behavior: smooth; scroll-padding-top: 104px; -webkit-text-size-adjust: 100%; scrollbar-gutter: stable; }
 body {
   margin: 0;
   min-height: 100vh;
@@ -364,22 +364,26 @@ kbd {
   color: var(--fg-3);
 }
 .portrait.has-img .ph { display: none; }
+/* The stack is flat and holds still. It used to tilt toward the pointer in 3D, which moved the small tabs while
+   they were being clicked: the press landed on one folder and the release on the one behind it, so nothing opened. */
 .stack {
   position: absolute; left: 270px; top: 190px; width: 320px; height: 250px;
-  transform: perspective(1200px) rotateX(var(--rx, 0deg)) rotateY(var(--ry, 0deg));
-  transform-style: preserve-3d;
 }
-/* The button is a stable hit area that includes the tab. Only the face inside it lifts on hover,
-   so the pointer can never slip off a folder that moved away from under it. */
+/* Only what is drawn takes the click. The button's box is larger than the card (it holds the tab strip and the lift),
+   and a transparent box would steal clicks from the card behind it. Whatever you see under the pointer is what opens. */
 .folder {
   --fc: var(--f1);
   position: absolute; left: calc(var(--i) * -15px); top: calc(var(--i) * var(--fo, 35px) - 26px);
   width: 320px; height: 276px; padding: 0; margin: 0; background: none; border: 0; text-align: left; cursor: pointer;
-  border-radius: 26px; transform: rotate(-2deg);
+  border-radius: 26px; transform: rotate(-2deg); pointer-events: none;
   -webkit-tap-highlight-color: transparent;
   /* The folders are dealt onto the stack, back to front */
   animation: deal 780ms var(--spring) calc(380ms + var(--i) * 80ms) backwards;
 }
+.folder .face { pointer-events: auto; }
+/* The ring follows the card, not the larger invisible button */
+.folder:focus-visible { outline: none; }
+.folder:focus-visible .face { outline: 2px solid var(--amber); outline-offset: 3px; }
 .folder .face {
   position: absolute; left: 0; right: 0; top: 26px; bottom: 0; display: block;
   border-radius: 26px; border: 1px solid var(--glass-edge);
@@ -407,12 +411,17 @@ kbd {
 .folder:active .face { transform: scale(.985); }
 @media (hover: hover) and (pointer: fine) {
   .folder:hover .face { transform: translateY(-10px); }
+  .folder:hover:active .face { transform: translateY(-10px) scale(.985); }
+  /* While a card is lifted, a skirt under it keeps its old bottom edge hoverable, so the pointer can never slip out
+     through the gap it just left and make the card drop and lift again */
+  .folder:hover .face::after { content: ""; position: absolute; left: 0; right: 0; top: 100%; height: 14px; }
 }
 .hint { position: absolute; left: 250px; bottom: 0; margin: 0; color: var(--fg-2); font-size: 11px; }
 
 /* Peek: the real screen inside a folder, shown on hover like a context preview */
 .peek {
   position: absolute; left: -8px; top: 352px; width: 252px; padding: 8px; border-radius: 24px; z-index: 6;
+  background: var(--sheet); border: 1px solid var(--glass-edge); box-shadow: inset 0 1px 0 var(--glass-hi), var(--shadow);
   pointer-events: none; opacity: 0; transform: translateY(10px) scale(.94); transform-origin: 100% 55%;
   transition: opacity 160ms ease, transform var(--spring-t) var(--spring);
 }
@@ -738,15 +747,16 @@ kbd {
 /* ---------- Drawer: a side panel on desktop, a bottom sheet on phones ---------- */
 .scrim {
   position: fixed; inset: 0; z-index: 80; background: var(--scrim);
-  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
   opacity: 0; transition: opacity 300ms ease;
 }
 .scrim.on { opacity: 1; }
 .drawer {
   position: fixed; top: 0; right: 0; bottom: 0; z-index: 90; width: min(600px, 100%);
-  display: flex; flex-direction: column; border-radius: 28px 0 0 28px; border-right: 0;
+  display: flex; flex-direction: column; border-radius: 28px 0 0 28px;
   transform: translate3d(105%, 0, 0); transition: transform var(--spring-t) var(--spring);
   overscroll-behavior: contain; will-change: transform;
+  background: var(--sheet); border: 1px solid var(--glass-edge); border-right: 0;
+  box-shadow: inset 0 1px 0 var(--glass-hi), -28px 0 56px -32px rgba(0, 0, 0, .55);
 }
 .drawer.on { transform: none; }
 /* While dragging, or while state is being tidied, nothing eases: the sheet is the finger */
@@ -793,8 +803,7 @@ kbd {
 .lb { position: fixed; inset: 0; z-index: 110; display: grid; place-items: center; opacity: 0; transition: opacity 220ms ease; }
 .lb.on { opacity: 1; }
 .lb-scrim {
-  position: absolute; inset: 0; background: color-mix(in srgb, var(--bg) 82%, transparent);
-  -webkit-backdrop-filter: blur(18px) saturate(160%); backdrop-filter: blur(18px) saturate(160%);
+  position: absolute; inset: 0; background: color-mix(in srgb, var(--bg) 92%, transparent);
 }
 .lb-fig {
   position: relative; margin: 0; max-width: min(1100px, calc(100vw - 32px)); max-height: calc(100vh - 96px);
@@ -819,7 +828,6 @@ kbd {
 .pal {
   position: fixed; inset: 0; z-index: 100; display: flex; align-items: flex-start; justify-content: center;
   padding: 12vh 12px 0; background: var(--scrim);
-  -webkit-backdrop-filter: blur(6px); backdrop-filter: blur(6px);
   opacity: 0; transition: opacity 200ms ease;
 }
 .pal.on { opacity: 1; }
@@ -957,9 +965,12 @@ kbd {
   .b-go { transition: opacity 420ms var(--ease-out) var(--bd, 0ms), transform 560ms var(--spring) var(--bd, 0ms) !important; }
   /* Something that never started must not animate on its way to its natural look */
   .b-snap, .b-snap * { transition: none !important; }
+  /* On screen and held back when scrolling got fast: a short fade, never a pop */
+  .b-quick { transition: opacity 200ms ease, transform 260ms var(--ease-out) !important; }
 
-  /* The overlay: six cursors, a selection box and a caret. Decorative, never in the way. */
-  #sw { position: fixed; inset: 0; z-index: 30; overflow: hidden; pointer-events: none; contain: layout paint style; }
+  /* The overlay: a few cursors, a selection box and a caret. It is as tall as the page and positioned in document space,
+     so everything in it scrolls with the text it is working on. Decorative, never in the way. */
+  #sw { position: absolute; left: 0; top: 0; width: 100%; z-index: 30; overflow: hidden; pointer-events: none; contain: layout style; }
   .sw-cur { --c: var(--sq1); position: absolute; left: 0; top: 0; opacity: 0; transition: opacity 220ms ease; will-change: transform; }
   .sw-cur.on { opacity: 1; }
   .sw-cur svg {
@@ -970,10 +981,14 @@ kbd {
   .sw-cur .nm {
     position: absolute; left: 12px; top: 17px; height: 20px; padding: 0 8px; border-radius: 999px;
     background: var(--c); color: var(--bg); font: 600 11px/20px var(--mono); letter-spacing: .02em; white-space: nowrap;
-    box-shadow: 0 6px 14px -6px rgba(0, 0, 0, .45); transition: transform 180ms var(--ease-out);
+    box-shadow: 0 6px 14px -6px rgba(0, 0, 0, .45);
+    transform: translate(var(--lx, 0px), var(--ly, 0px)); transition: transform 200ms var(--ease-out);
   }
-  /* Near the right edge the label swaps to the cursor's left side, by transform so no layout position changes */
-  .sw-cur.flip .nm { transform: translateX(calc(-100% - 22px)); }
+  /* Near the right edge the label swaps to the cursor's left side, and near the bottom it goes above the arrow.
+     While typing, build.js sets --ly so the label rides level with the line. All of it is transforms, so no layout moves. */
+  .sw-cur.typing .nm { transition: none; }
+  .sw-cur.flip .nm { --lx: calc(-100% - 22px); }
+  .sw-cur.up .nm { --ly: -43px; }
   .sw-box { --c: var(--sq1); position: absolute; left: 0; top: 0; width: 0; height: 0; border: 1.5px solid var(--c); border-radius: 3px; opacity: 0; transition: opacity 180ms ease; will-change: transform; }
   .sw-box.on { opacity: 1; }
   /* Handles and the size badge are positioned by build.js with transforms, from the box's own top left corner */

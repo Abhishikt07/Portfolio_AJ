@@ -1,9 +1,19 @@
 /* The page builds itself as you scroll.
  *
- * The idea comes from the Swarm site, where a page is assembled just ahead of the reader by named cursors.
- * This is a restrained, original take on it. The finished page is in the DOM from the start. Below the fold,
- * headings are typed in (a mask follows the caret, the text is never split or replaced), frames are drawn with
- * a selection box and dropped into place, and everything else rises. Six cursors, named after the stack, do the work.
+ * The idea comes from the Swarm site, where a page is assembled just ahead of the reader by named cursors. This is a
+ * restrained, original take on it. The finished page is in the DOM from the start. Below the fold, headings are typed
+ * in (a mask follows the caret, the text is never split or replaced), frames are drawn with a selection box and dropped
+ * into place, and everything else rises. A small crew of cursors, named after the stack, does the work.
+ *
+ * What makes it read as natural rather than staged:
+ *  - The work happens in the visible lower third of the screen, not at its edge, and a cursor's label never sits on the
+ *    text it is typing.
+ *  - The crew lives in the page, not on the glass. Cursors, carets and selection boxes are positioned in document space,
+ *    so while you scroll they stay glued to the text they are working on instead of trailing it by a frame.
+ *  - Agents are present between jobs: they arrive from the side, wait in a loose line while you scroll, hop to the next
+ *    thing when it comes into reach, and leave once the page is done. Neighbouring work is taken in turn, so labels
+ *    never pile up.
+ *  - Speed follows you. A gentle scroll gets the full show, a fast one gets a short fade, a jump gets nothing at all.
  *
  * It must never cost the reader anything:
  *  - Off for reduced motion, for print, and whenever the reader turns it off (footer switch, or the search palette).
@@ -11,7 +21,7 @@
  *  - Only opacity, transform and a mask are used. Nothing is display:none or aria-hidden, so screen readers, find in
  *    page and keyboard focus still reach all of it, and focusing or pressing a held item completes it immediately.
  *  - Every item has a watchdog. Any error, or a run of very slow frames, completes the whole page and shuts this down.
- *  - The cursors are aria-hidden and pointer-events:none, so they can never block a click or a scroll.
+ *  - The overlay is aria-hidden and pointer-events:none, so it can never block a click or a scroll.
  *
  * Layout is never touched, so nothing shifts while it runs.
  */
@@ -23,14 +33,20 @@
   var KEY = "akj-build";
 
   /* ---------- Tuning ---------- */
-  var NAMES = ["LangGraph", "Laravel", "Gemini", "Socket.IO", "Redis", "MySQL"];   // cursor n works for section colour n
+  var NAMES = ["LangGraph", "Laravel", "Gemini", "Socket.IO", "Redis", "MySQL"];   // agent n prefers section colour n
   var SECTION_COLOR = { systems: 1, how: 2, skills: 3, experience: 4, resume: 5, contact: 6 };
   var MAX_LINES = 8;        // lines the typing mask can follow; longer text rises instead
   var FAST = 1900;          // px/s: scrolling faster than this just shows everything
-  var LEAD = [70, 300];     // px below the fold where work starts, growing with scroll speed
+  var ENTER = 0.9;          // work on a block starts once its top passes this fraction of the viewport height
+  var LOUNGE = 0.8;         // where idle agents wait, as a fraction of the viewport height
+  var LEAD = [80, 420];     // px below the entry line where agents are sent ahead, growing with scroll speed
   var STALE = 1800;         // ms a queued job may wait before it is completed instead of animated
   var START_DELAY = 900;    // ms after load, so the hero entrance plays alone
-  var LINGER = 650;         // ms a cursor stays on stage after its job
+  var STAY = 1500;          // ms an idle crew waits for more work before leaving (shorter on a phone, where it would sit over text)
+  var SPACE = 34;           // px of vertical room an agent needs around its work, so labels never pile up
+  var ROOM_X = 240;         // ...unless the other agent is at least this far to the side
+  var MAX_ACCEL = 90000;    // px/s²: an agent never accelerates harder than this, so it never jerks
+  var MAX_SPEED = 3400;     // px/s: nor faster than this, so a long trip is a glide, not a blur
 
   var B = (PF.build = {
     available: false,
@@ -39,21 +55,28 @@
     state: function () {
       return {
         enabled: enabled, pending: pending.length, queued: queue.length, running: running.length,
-        cursors: cursors.filter(function (c) { return c && c.state !== "hidden"; }).length,
-        cursorStates: cursors.map(function (c) { return c ? c.state : "-"; })
+        cursors: crew.filter(function (c) { return c && c.mode !== "away"; }).length,
+        cursorStates: crew.map(function (c) { return c ? c.mode : "-"; })
       };
-    }
+    },
+    /* Tests may set these to arrays: every cursor's position per frame, and the life of each item (queued, launched, ...) */
+    trace: null,
+    events: null
   });
+  function note(what, u) {
+    if (B.events) B.events.push({ t: now(), what: what, id: u.el.id || (u.el.textContent || "").trim().slice(0, 24), kind: u.kind });
+  }
 
-  var units = [], pending = [], queue = [], running = [], cursors = [];
-  var enabled = false, overlay = null, raf = 0, last = 0, slow = 0, startAt = 0;
-  var vy = 0, lastY = 0, lastScrollAt = 0, vw = 0, vh = 0, maxRun = 3, sw = null;
+  var units = [], pending = [], queue = [], running = [], crew = [];
+  var enabled = false, overlay = null, raf = 0, last = 0, slow = 0, startAt = 0, first = true;
+  var vy = 0, lastY = 0, lastScrollAt = 0, lastWork = 0, vw = 0, vh = 0, sy = 0, sx = 0, maxCrew = 3, stay = STAY, lounge = LOUNGE, sw = null;
 
   var clamp = function (v, a, b) { return v < a ? a : v > b ? b : v; };
   var $$ = function (s, r) { return Array.prototype.slice.call((r || doc).querySelectorAll(s)); };
   var now = function () { return window.performance && performance.now ? performance.now() : Date.now(); };
   var drop = function (arr, x) { var i = arr.indexOf(x); if (i > -1) arr.splice(i, 1); };
   var tempo = function () { return clamp(1 + Math.abs(vy) / 1800, 1, 1.7); };
+  var still = function () { return Math.abs(vy) < 40; };
 
   var maskOK = !!(window.CSS && CSS.supports &&
     (CSS.supports("mask-image", "linear-gradient(#000,#000)") || CSS.supports("-webkit-mask-image", "linear-gradient(#000,#000)")));
@@ -125,19 +148,21 @@
   }
 
   /* ---------- Finishing: the one place an element returns to its plain, natural state ---------- */
-  function finishNow(u) {
+  /* quick: the element is on screen and was held back, so it fades in briefly instead of popping */
+  function finishNow(u, quick) {
     if (u.state === "done") return;
+    note(u.state === "pending" || u.state === "queued" ? "skipped" : "done", u);
     var held = u.state === "pending" || u.state === "queued";
     u.state = "done";
     clearTimeout(u.timer);
     drop(pending, u);
     drop(queue, u);
     for (var i = running.length - 1; i >= 0; i--) {
-      if (running[i].u === u) { var rec = running[i]; running.splice(i, 1); rec.job.stop(); free(rec.cur); }
+      if (running[i].u === u) { var rec = running[i]; running.splice(i, 1); rec.job.stop(); park(rec.cur); }
     }
-    var el = u.el;
+    var el = u.el, fade = held && quick && u.kind !== "type";
     /* An item that never started should not animate to its natural look, and a running one must not be interrupted */
-    if (held) el.classList.add("b-snap");
+    if (held) el.classList.add(fade ? "b-quick" : "b-snap");
     el.classList.remove("b-hide", "b-go");
     el.removeAttribute("data-b");
     el.style.removeProperty("--bd");
@@ -145,32 +170,40 @@
       el.style.removeProperty("--x" + n); el.style.removeProperty("--t" + n); el.style.removeProperty("--h" + n);
     }
     if (u.kind === "type") $$(".hl", el).forEach(function (h) { h.classList.add("on"); });
-    if (held) requestAnimationFrame(function () { el.classList.remove("b-snap"); });
+    if (held) {
+      if (fade) setTimeout(function () { el.classList.remove("b-quick"); }, 300);
+      else requestAnimationFrame(function () { el.classList.remove("b-snap"); });
+    }
     if (u.after) u.after(el);
     delete el._b;
   }
 
   /* ---------- Scheduling ---------- */
+  /* Blocks that need an agent are noticed a little before they arrive, so someone is already on the way. Blocks that just
+     rise wait until they are actually coming in, because an entrance nobody sees is no entrance. */
   function release(fast) {
-    var lead = clamp(Math.abs(vy) * 0.4, LEAD[0], LEAD[1]), line = vh + lead, due = [], quiet = 0, i, u, r;
+    var lead = clamp(Math.abs(vy) * 0.6, LEAD[0], LEAD[1]);
+    var lineJob = vh * ENTER + lead, lineRise = vh * ENTER + 24, due = [], quiet = 0, i, u, r;
     for (i = 0; i < pending.length; i++) {
       u = pending[i];
       r = u.el.getBoundingClientRect();
-      if (r.top > line) { if (++quiet > 6) break; continue; }
+      if (r.top > (u.kind === "rise" ? lineRise : lineJob)) { if (++quiet > 6) break; continue; }
       quiet = 0;
       due.push({ u: u, behind: r.bottom < -40 });
     }
-    var k = 0, t = now();
+    /* Reloading part way down the page: what is on screen is shown at once, only what is below it is built */
+    var restored = first && sy > 8, k = 0, t = now();
+    first = false;
     due.forEach(function (d) {
       drop(pending, d.u);
-      if (fast || d.behind) finishNow(d.u);
+      if (fast || restored || d.behind) finishNow(d.u, !restored && !d.behind);
       else if (d.u.kind === "rise") startRise(d.u, k++);
-      else { d.u.state = "queued"; d.u.queuedAt = t; queue.push(d.u); }
+      else { d.u.state = "queued"; d.u.queuedAt = t; queue.push(d.u); note("queued", d.u); }
     });
   }
 
   function startRise(u, k) {
-    var delay = Math.min(k, 6) * 70;
+    var delay = Math.min(k, 5) * 60;
     u.state = "run";
     u.el.style.setProperty("--bd", delay + "ms");
     u.el.classList.add("b-go");
@@ -178,124 +211,199 @@
     u.timer = setTimeout(function () { finishNow(u); }, 560 + delay + 140);
   }
 
-  function pump(t) {
-    while (queue.length && running.length < maxRun) {
-      var u = queue[0], r = u.el.getBoundingClientRect();
-      if (t - u.queuedAt > STALE || r.bottom < -40) { queue.shift(); finishNow(u); continue; }
-      if (!launch(u, r)) break;
-      queue.shift();
-    }
-  }
-
-  function launch(u, r) {
-    var cur = takeCursor(u.color, r);
-    if (!cur) return false;
-    var job = u.kind === "type" ? typeJob(u, cur) : placeJob(u, cur);
-    if (!job) { free(cur); startRise(u, 0); return true; }       // could not be measured: let it rise instead
-    u.state = "run";
-    running.push({ u: u, cur: cur, job: job });
-    u.timer = setTimeout(function () { finishNow(u); }, 6000);    // the watchdog
+  /* Agents take work in turn where it would crowd: nothing starts within SPACE of another agent's work, unless that is well
+     off to the side. Order matters too. An item that has to wait keeps its place, so a later item beside it cannot jump the
+     queue and leave a headline blank while the text around it is already written. */
+  function crowds(f, g) { return Math.abs(f.y - g.y) < SPACE && Math.abs(f.x - g.x) < ROOM_X; }
+  function roomFor(f, waiting) {
+    var i;
+    for (i = 0; i < running.length; i++) if (crowds(f, running[i].job.focus())) return false;
+    for (i = 0; i < waiting.length; i++) if (crowds(f, waiting[i])) return false;
     return true;
   }
 
-  /* A job frees its slot as soon as its own work is done. An element that is still easing in on its own keeps its
+  function pump(t) {
+    var waiting = [], i, u, r, f, res;
+    for (i = 0; i < queue.length; i++) {
+      u = queue[i]; r = u.el.getBoundingClientRect();
+      /* Waited too long, or already risen into the upper part of the screen unbuilt: show it now rather than leave a hole */
+      if (t - u.queuedAt > STALE || r.bottom < -40 || r.top < vh * 0.28) { queue.splice(i--, 1); finishNow(u, r.bottom > 0); continue; }
+      f = { x: r.left + 6, y: r.top + 24 };
+      if (!roomFor(f, waiting)) { waiting.push(f); continue; }
+      /* While something is waiting beside a busy agent, keep one agent free for it */
+      if (running.length >= maxCrew - (waiting.length ? 1 : 0)) break;
+      res = launch(u, r);
+      if (res === null) break;                       // every agent is busy
+      queue.splice(i--, 1);
+    }
+  }
+
+  /* true: started. false: could not be measured, so it rises instead. null: no agent free. */
+  function launch(u, r) {
+    var cur = takeAgent(u, r);
+    if (!cur) return null;
+    var job = u.kind === "type" ? typeJob(u, cur) : placeJob(u, cur);
+    if (!job) { park(cur); startRise(u, 0); return false; }
+    u.state = "run"; note("launched", u);
+    cur.mode = "go"; cur.page = true; cur.cx = cur.x; cur.cy = cur.y;
+    running.push({ u: u, cur: cur, job: job });
+    u.timer = setTimeout(function () { finishNow(u); }, 6000);    // the watchdog
+    lastWork = now();
+    return true;
+  }
+
+  /* A job frees its agent as soon as its own work is done. An element that is still easing in on its own keeps its
      hold on the page for a moment longer, so the entrance is never cut short. */
   function endJob(rec) {
     var u = rec.u, wait = rec.job.settle || 0;
     drop(running, rec);
     rec.job.stop();
-    free(rec.cur);
+    park(rec.cur);
     if (!wait) { finishNow(u); return; }
     u.state = "settling";
     clearTimeout(u.timer);
     u.timer = setTimeout(function () { finishNow(u); }, wait);
   }
 
-  /* ---------- The overlay and its cursors ---------- */
+  /* ---------- The crew ---------- */
   function ensureOverlay() {
-    if (overlay) return;
-    overlay = doc.createElement("div");
-    overlay.id = "sw";
-    overlay.setAttribute("aria-hidden", "true");
-    doc.body.appendChild(overlay);
+    if (!overlay) {
+      overlay = doc.createElement("div");
+      overlay.id = "sw";
+      overlay.setAttribute("aria-hidden", "true");
+      doc.body.appendChild(overlay);
+    }
+    /* The overlay is as tall as the page so its contents scroll with the text, on the compositor, with no lag */
+    overlay.style.height = "0px";
+    var h = Math.max(doc.documentElement.scrollHeight, doc.body ? doc.body.scrollHeight : 0);
+    overlay.style.height = h + "px";
   }
 
-  function cursorFor(i) {
-    if (cursors[i]) return cursors[i];
+  function agentFor(i) {
+    if (crew[i]) return crew[i];
     ensureOverlay();
     var el = doc.createElement("div");
     el.className = "sw-cur";
     el.style.setProperty("--c", "var(--sq" + (i + 1) + ")");
     el.innerHTML = '<svg viewBox="0 0 16 21" width="16" height="21" focusable="false"><path d="M1.2 1.2v15.6l4.2-3.9 2.7 6.5 2.7-1.1-2.7-6.4h5.6L1.2 1.2z"/></svg><span class="nm">' + NAMES[i] + "</span>";
     overlay.appendChild(el);
-    cursors[i] = { i: i, el: el, state: "hidden", x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0, dur: 0.5, timer: 0, flip: false };
-    return cursors[i];
+    crew[i] = { i: i, el: el, mode: "away", page: false, x: 0, y: 0, vx: 0, vy: 0, tx: 0, ty: 0, cx: 0, cy: 0, soft: 0, dur: 0.6, seed: Math.random() * 6.28, timer: 0, flip: false, up: false };
+    return crew[i];
   }
 
-  /* The preferred colour if it is free, then a cursor already on stage, then any other */
-  function takeCursor(pref, r) {
-    var best = -1, bestScore = -1, i, c, score;
-    for (i = 0; i < NAMES.length; i++) {
-      c = cursors[i];
-      if (c && c.state !== "linger" && c.state !== "hidden") continue;     // busy, or already leaving
-      score = (i === pref - 1 ? 2 : 0) + (c && c.state === "linger" ? 1 : 0);
-      if (score > bestScore) { bestScore = score; best = i; }
-    }
-    if (best < 0) return null;
-    c = cursorFor(best);
+  var onStage = function (c) { return c && (c.mode === "idle" || c.mode === "go" || c.mode === "work"); };
+
+  /* Idle agents wait in a loose line across the lower third, each in its own slot, drifting a little like a hand on a mouse */
+  function slotOf(c) {
+    var k = 0, i;
+    for (i = 0; i < c.i; i++) if (onStage(crew[i])) k++;
+    return Math.min(k, maxCrew - 1);
+  }
+  function loungeX(c) {
+    var s = slotOf(c);
+    return vw * (maxCrew < 2 ? 0.5 : 0.2 + 0.6 * s / (maxCrew - 1));
+  }
+
+  /* An agent arrives from the right edge, somewhere in the lower half of the screen */
+  function summon(c) {
     clearTimeout(c.timer);
-    if (c.state === "hidden") {
-      /* New arrivals rise into view from below the fold, close to where they will work */
-      c.x = clamp(r.left + r.width * 0.5 + (Math.random() - 0.5) * 360, 24, vw - 24);
-      c.y = vh + 36;
-      c.vx = c.vy = 0;
-      c.tx = c.x; c.ty = vh - 40;
-      draw(c);
-      c.el.classList.add("on");
+    c.x = vw + 34;
+    c.y = sy + vh * (0.52 + Math.random() * 0.26);
+    c.vx = c.vy = 0;
+    c.mode = "idle"; c.page = false;
+    c.el.classList.add("on");
+    draw(c);
+  }
+
+  /* An idle agent near the target if there is one, otherwise a new arrival, otherwise nobody is free yet */
+  function takeAgent(u, r) {
+    var best = null, bestScore = -1e9, i, c, score, active = 0;
+    for (i = 0; i < NAMES.length; i++) {
+      c = crew[i];
+      if (onStage(c)) active++;
+      if (!c || c.mode !== "idle") continue;
+      score = (i === u.color - 1 ? 50 : 0) - Math.abs(c.y - (sy + r.top)) * 0.05;
+      if (score > bestScore) { bestScore = score; best = c; }
     }
-    c.state = "busy";
+    if (best) return best;
+    if (active >= maxCrew) return null;
+    var pick = u.color - 1;
+    if (crew[pick] && crew[pick].mode !== "away") {
+      pick = -1;
+      for (i = 0; i < NAMES.length; i++) if (!crew[i] || crew[i].mode === "away") { pick = i; break; }
+      if (pick < 0) return null;
+    }
+    c = agentFor(pick);
+    summon(c);
     return c;
   }
 
-  /* When its job ends a cursor lingers for a moment, then slips off the right edge */
-  function free(c) {
-    c.state = "linger";
-    c.el.classList.remove("press");
+  /* Back to waiting. The agent stays on stage for a while in case more is coming. */
+  function park(c) {
+    if (!c) return;
+    c.mode = "idle"; c.page = false; c.noflip = false; c.soft = 0;
+    c.el.classList.remove("press", "typing");
+    c.el.style.removeProperty("--ly");
+    c.el.style.removeProperty("--lx");
+    lastWork = now();
+  }
+
+  /* No more work: the agent slips off the right edge */
+  function leave(c) {
     clearTimeout(c.timer);
+    c.mode = "exit"; c.page = false;
+    c.tx = vw + 80; c.ty = c.y + 70; c.dur = 0.62;
     c.timer = setTimeout(function () {
-      c.state = "leaving";
-      c.tx = vw + 90; c.ty = clamp(c.y + 80, 30, vh - 30); c.dur = 0.6;
-      wake();
-      c.timer = setTimeout(function () {
-        c.el.classList.remove("on");
-        c.timer = setTimeout(function () { c.state = "hidden"; }, 240);
-      }, 420);
-    }, LINGER);
+      c.el.classList.remove("on");
+      c.timer = setTimeout(function () { c.mode = "away"; }, 260);
+    }, 480);
   }
 
   function aim(c, x, y, dur) {
-    c.tx = clamp(x, 12, vw - 12);
-    c.ty = clamp(y, 24, vh - 24);
+    /* Targets are kept inside the visible band, so an agent can wait at the edge for something still coming in */
+    c.tx = clamp(x, 14, vw - 14);
+    c.ty = clamp(y, sy + 30, sy + vh - 50);
     c.dur = dur;
   }
-  /* Close enough and slowing: work starts as the cursor lands rather than a beat after */
+  /* Close enough and slowing: work starts as the agent lands rather than a beat after */
   function arrived(c) {
     var dx = c.tx - c.x, dy = c.ty - c.y;
-    return dx * dx + dy * dy < 1600 && c.vx * c.vx + c.vy * c.vy < 144400;
+    return dx * dx + dy * dy < 1300 && c.vx * c.vx + c.vy * c.vy < 144400;
   }
-  /* A hair under critical damping: it lands with a soft settle, and it can follow a target that is itself scrolling */
-  function spring(c, dt) {
-    var w0 = (2 * Math.PI) / c.dur, k = w0 * w0, d = 2 * 0.82 * w0;
-    var n = Math.max(1, Math.ceil(dt / 0.008)), h = dt / n, s;
+  /* A hair under critical damping: a soft settle that can follow a moving target. While travelling the vertical axis is a
+     touch slower than the horizontal, which bends the path into a gentle arc instead of a ruler line. */
+  function spring(c, dt, t) {
+    var go = c.mode === "go" || c.soft > t, gx = c.tx, gy = c.ty;
+    if (go) {
+      /* A soft launch: the spring chases a point that itself eases toward the real target, so a trip starts gently
+         (no instant kick) and ends gently, like a hand moving a mouse. */
+      var a = 1 - Math.exp(-dt / Math.max(0.05, c.dur * 0.22));
+      c.cx += (c.tx - c.cx) * a; c.cy += (c.ty - c.cy) * a;
+      gx = c.cx; gy = c.cy;
+    } else { c.cx = c.x; c.cy = c.y; }
+    var wx = (2 * Math.PI) / c.dur, wy = (2 * Math.PI) / (go ? c.dur * 1.14 : c.dur);
+    var kx = wx * wx, dx = 2 * 0.82 * wx, ky = wy * wy, dy = 2 * 0.82 * wy;
+    var n = Math.max(1, Math.ceil(dt / 0.008)), h = dt / n, s, ax, ay, am;
     for (s = 0; s < n; s++) {
-      c.vx += (-k * (c.x - c.tx) - d * c.vx) * h; c.x += c.vx * h;
-      c.vy += (-k * (c.y - c.ty) - d * c.vy) * h; c.y += c.vy * h;
+      ax = -kx * (c.x - gx) - dx * c.vx;
+      ay = -ky * (c.y - gy) - dy * c.vy;
+      /* However suddenly the target moves, the agent never accelerates harder than a hand plausibly could */
+      am = Math.sqrt(ax * ax + ay * ay);
+      if (am > MAX_ACCEL) { ax *= MAX_ACCEL / am; ay *= MAX_ACCEL / am; }
+      c.vx += ax * h; c.vy += ay * h;
+      am = Math.sqrt(c.vx * c.vx + c.vy * c.vy);
+      if (am > MAX_SPEED) { c.vx *= MAX_SPEED / am; c.vy *= MAX_SPEED / am; }
+      c.x += c.vx * h; c.y += c.vy * h;
     }
   }
+  /* How long a trip takes, fixed when it starts: a long way is not a faster way */
+  function trip(c, x, y) { return clamp(0.4 + Math.hypot(x - c.x, y - c.y) * 0.00032, 0.5, 0.95); }
   function draw(c) {
     c.el.style.transform = "translate3d(" + c.x.toFixed(1) + "px," + c.y.toFixed(1) + "px,0)";
-    var f = c.x > vw - 150;
+    /* The label stays on screen: it swaps sides near the right edge and goes above the arrow near the bottom */
+    var f = !c.noflip && c.x > vw - 190, up = !c.noflip && c.y - sy > vh - 66;
     if (f !== c.flip) { c.flip = f; c.el.classList.toggle("flip", f); }
+    if (up !== c.up) { c.up = up; c.el.classList.toggle("up", up); }
   }
 
   /* ---------- Typing ---------- */
@@ -330,51 +438,68 @@
     var caret = doc.createElement("i");
     caret.className = "sw-caret";
     caret.style.setProperty("--c", "var(--sq" + (c.i + 1) + ")");
-    var phase = 0, t = 0;
+    var phase = 0, t = 0, fd = 0;
+
+    /* The element's corner in document space */
+    function origin() { var r = el.getBoundingClientRect(); return { x: r.left + sx, y: r.top + sy, top: r.top }; }
 
     function setReveal(L) {
-      var k = 0;
       lines.forEach(function (l, i) {
         var x = L >= l.from + l.w ? "calc(100% + 20px)" : L > l.from ? (l.x + (L - l.from)).toFixed(1) + "px" : "0px";
         if (x !== l.cur) { el.style.setProperty("--x" + i, x); l.cur = x; }
-        if (L >= l.from) k = i;
       });
-      return k;
     }
-    function place(r, L) {
+    /* The caret sits on the text and the arrow points at it from just below. The name label rides beside the caret, level with
+       the line and over text that is not written yet, so it never covers the lines under it. Near the right edge it moves
+       above the line instead of flipping across what has been typed. */
+    function place(o, L) {
       var k = 0, i;
       for (i = 0; i < lines.length; i++) if (L >= lines[i].from) k = i;
       var l = lines[k], cx = l.x + clamp(L - l.from, 0, l.w);
       caret.style.height = (l.h * 0.84).toFixed(1) + "px";
-      caret.style.transform = "translate3d(" + (r.left + cx).toFixed(1) + "px," + (r.top + l.y + l.h * 0.08).toFixed(1) + "px,0)";
-      aim(c, r.left + cx + 7, r.top + l.y + l.h * 0.62, 0.24);
+      caret.style.transform = "translate3d(" + (o.x + cx).toFixed(1) + "px," + (o.y + l.y + l.h * 0.08).toFixed(1) + "px,0)";
+      var tx = o.x + cx + 3, ty = o.y + l.y + l.h + 3;
+      /* Tight while the caret creeps along a line, and a slow swoop for the long hop back to the start of the next one */
+      var hop = Math.hypot(tx - c.tx, ty - c.ty) > 120, tn = now();
+      if (hop) c.soft = tn + 360;
+      aim(c, tx, ty, hop ? 0.3 : c.soft > tn ? 0.26 : 0.15);
+      /* Near the right edge the label drops below the line and leans left; otherwise it sits just ahead of the caret */
+      var right = o.x + cx > vw - 230, st = c.el.style;
+      if (right) { st.setProperty("--lx", "calc(-100% - 22px)"); st.setProperty("--ly", "0px"); }
+      else { st.setProperty("--lx", (tx - c.x + 8).toFixed(1) + "px"); st.setProperty("--ly", (-(l.h / 2 + 15)).toFixed(1) + "px"); }
+      c.noflip = true;
+      c.el.classList.add("typing");
     }
 
     return {
+      focus: function () { var r = el.getBoundingClientRect(); return { x: r.left + lines[0].x, y: r.top + lines[0].y + lines[0].h }; },
       update: function (dt) {
-        var r = el.getBoundingClientRect(), l0 = lines[0];
-        if (phase === 0) {                                  // fly to the start of the text
-          aim(c, r.left + l0.x + 6, r.top + l0.y + l0.h * 0.62, 0.45);
+        var o = origin(), l0 = lines[0];
+        if (phase === 0) {                                  // go to the start of the text
+          if (!fd) fd = trip(c, o.x + l0.x + 3, o.y + l0.y + l0.h + 3);
+          aim(c, o.x + l0.x + 3, o.y + l0.y + l0.h + 3, fd);
           t += dt;
-          if ((arrived(c) && r.top < vh - 24) || t > 1.4) {
+          if ((arrived(c) && (o.top < vh * ENTER || still())) || t > 1.5) {
             phase = 1; t = 0;
+            c.mode = "work"; note("typing", u);
+            dur = Math.min(dur, clamp((o.top - vh * 0.3) / Math.max(Math.abs(vy), 160), 0.3, 4));
             ensureOverlay(); overlay.appendChild(caret);
-            place(r, 0);
+            place(o, 0);
           }
           return false;
         }
-        if (phase === 1) {                                  // type: a little uneven, quick in the middle, soft at the end
+        if (phase === 1) {                                  // type: quick in the middle, soft at both ends
           t += dt;
           var p = clamp(t / dur, 0, 1), e = 0.5 * p + 0.5 * p * p * (3 - 2 * p), L = e * total;
           setReveal(L);
-          place(r, L);
+          place(o, L);
           if (p >= 1) {
             phase = 2; t = 0;
             $$(".hl", el).forEach(function (h) { h.classList.add("on"); });     // the highlighter sweeps in behind the key words
           }
           return false;
         }
-        place(r, total);                                    // a beat with the caret at the end, then the cursor moves on
+        place(o, total);                                    // a beat with the caret at the end, then the agent moves on
         t += dt;
         return t > 0.18;
       },
@@ -398,22 +523,25 @@
   }
 
   function placeJob(u, c) {
-    var el = u.el, box = makeBox(c), phase = 0, t = 0, pace = tempo(), gone = false;
+    var el = u.el, box = makeBox(c), phase = 0, t = 0, pace = tempo(), gone = false, fd = 0;
 
-    /* The layout rectangle, ignoring the small scale an item carries before it lands */
+    /* The layout rectangle in document space, ignoring the small scale an item carries before it lands */
     function geo() {
       var r = el.getBoundingClientRect(), w = el.offsetWidth, h = el.offsetHeight;
-      return { l: r.left + r.width / 2 - w / 2, t: r.top + r.height / 2 - h / 2, w: w, h: h };
+      var top = r.top + r.height / 2 - h / 2;
+      return { l: r.left + r.width / 2 - w / 2 + sx, t: top + sy, w: w, h: h, top: top };
     }
     function put(g, e) {
       var w = g.w * e, h = g.h * e, s = Math.round(w) + " × " + Math.round(h);
+      /* A frame taller than the screen shows its size badge at the visible edge, where it can be read */
+      var by = Math.min(h + 12, Math.max(26, sy + vh - 56 - g.t));
       box.el.style.transform = "translate3d(" + g.l.toFixed(1) + "px," + g.t.toFixed(1) + "px,0)";
       box.el.style.width = w.toFixed(1) + "px";
       box.el.style.height = h.toFixed(1) + "px";
       box.handles.forEach(function (n, i) {
         n.style.transform = "translate3d(" + (HANDLES[i][0] * w).toFixed(1) + "px," + (HANDLES[i][1] * h).toFixed(1) + "px,0)";
       });
-      box.dim.style.transform = "translate3d(" + (w / 2).toFixed(1) + "px," + (h + 12).toFixed(1) + "px,0) translateX(-50%)";
+      box.dim.style.transform = "translate3d(" + (w / 2).toFixed(1) + "px," + by.toFixed(1) + "px,0) translateX(-50%)";
       if (s !== box.text) { box.dim.textContent = s; box.text = s; }
     }
     function land() {
@@ -424,13 +552,16 @@
 
     return {
       settle: 340,                                          // the entrance transition outlasts the job by about this much
+      focus: function () { var g = geo(); return { x: g.l - sx, y: g.top + 3 }; },
       update: function (dt) {
         var g = geo();
-        if (phase === 0) {                                  // fly to the top left corner
-          aim(c, g.l + 2, g.t + 2, 0.45);
+        if (phase === 0) {                                  // go to the top left corner
+          if (!fd) fd = trip(c, g.l + 3, g.t + 3);
+          aim(c, g.l + 3, g.t + 3, fd);
           t += dt;
-          if ((arrived(c) && g.t < vh - 24) || t > 1.4) {
+          if ((arrived(c) && (g.top < vh * ENTER || still())) || t > 1.5) {
             phase = 1; t = 0;
+            c.mode = "work";
             put(g, 0);
             box.el.classList.add("on");
             c.el.classList.add("press");
@@ -439,14 +570,15 @@
         }
         if (phase === 1) {                                  // press and drag out to the opposite corner
           t += dt;
-          var p = clamp(t / (0.55 / pace), 0, 1), e = 1 - Math.pow(1 - p, 3);
+          var span = clamp(0.4 + g.h / 1600, 0.44, 0.72) / pace;
+          var p = clamp(t / span, 0, 1), e = 1 - Math.pow(1 - p, 3);
           put(g, e);
           aim(c, g.l + g.w * e, g.t + g.h * e, 0.2);
           if (p >= 1) { phase = 2; t = 0; c.el.classList.remove("press"); land(); }
           return false;
         }
         put(g, 1);                                          // hold the frame while the screen lands, then let go
-        aim(c, g.l + g.w - 4, g.t + g.h - 4, 0.3);
+        aim(c, g.l + g.w - 6, g.t + g.h - 6, 0.3);
         t += dt;
         return t > 0.3;
       },
@@ -469,26 +601,48 @@
     else if (slow > 0) slow -= 0.25;
     dt = Math.min(dt, 0.034);
 
-    var y = window.pageYOffset || 0, jump = Math.abs(y - lastY) > vh * 1.1;
+    sy = window.pageYOffset || 0; sx = window.pageXOffset || 0;
+    var jump = Math.abs(sy - lastY) > vh * 1.1;
     /* A mouse wheel notch lands as one big step in one frame, so speed is smoothed over ~180 ms instead of read per frame.
        Otherwise a gentle read would look like a fling and skip the show. */
-    vy += ((y - lastY) / Math.max(dt, 0.001) - vy) * (1 - Math.exp(-dt / 0.18));
-    lastY = y;
+    vy += ((sy - lastY) / Math.max(dt, 0.001) - vy) * (1 - Math.exp(-dt / 0.18));
+    lastY = sy;
 
-    if (t >= startAt) { release(jump || Math.abs(vy) > FAST); pump(t); }
-    for (var i = running.length - 1; i >= 0; i--) {
+    if (t >= startAt || sy > 8) { release(jump || Math.abs(vy) > FAST); pump(t); }
+    var i;
+    for (i = running.length - 1; i >= 0; i--) {
       if (running[i] && running[i].job.update(dt)) endJob(running[i]);
     }
-    cursors.forEach(function (c) {
-      if (!c || c.state === "hidden") return;
-      spring(c, dt);
+    if (running.length || queue.length) lastWork = t;
+
+    /* Waiting agents hover in the lower third; with nothing left to do they leave together, one after another */
+    var idle = 0;
+    crew.forEach(function (c) {
+      if (!c || c.mode === "away") return;
+      if (c.mode === "idle") {
+        var tt = t * 0.001;
+        c.tx = loungeX(c) + 22 * Math.sin(tt * 0.65 + c.seed);
+        c.ty = sy + vh * lounge + 13 * Math.sin(tt * 0.9 + c.seed * 1.7);
+        c.dur = 0.75;
+        idle++;
+      }
+    });
+    if (idle && !running.length && !queue.length && t - lastWork > stay) {
+      var gap = 0;
+      crew.forEach(function (c) { if (c && c.mode === "idle") { var cc = c; setTimeout(function () { if (cc.mode === "idle" && enabled) leave(cc); }, gap); gap += 140; } });
+      lastWork = t - stay + 400;                            // do not schedule the same departures again next frame
+    }
+    crew.forEach(function (c) {
+      if (!c || c.mode === "away") return;
+      spring(c, dt, t);
       draw(c);
+      if (B.trace) B.trace.push({ t: t, i: c.i, mode: c.mode, x: c.x, y: c.y - sy, yd: c.y, tx: c.tx, ty: c.ty - sy });
     });
   }
 
   function busy(t) {
     if (running.length || queue.length || t - lastScrollAt < 240) return true;
-    return cursors.some(function (c) { return c && c.state !== "hidden"; });
+    return crew.some(function (c) { return c && c.mode !== "away"; });
   }
 
   function loop(t) {
@@ -504,7 +658,16 @@
 
   /* ---------- Events ---------- */
   function onScroll() { lastScrollAt = now(); wake(); }
-  function onResize() { vw = window.innerWidth; vh = window.innerHeight; maxRun = vw <= 560 ? 2 : 3; wake(); }
+  function sizeUp() {
+    vw = window.innerWidth; vh = window.innerHeight;
+    var small = vw <= 560;
+    maxCrew = small ? 2 : 3; stay = small ? 900 : STAY; lounge = small ? 0.88 : LOUNGE;
+  }
+  function onResize() {
+    sizeUp();
+    if (overlay) ensureOverlay();
+    wake();
+  }
   /* Focusing or pressing something that is still being built completes it first, so focus is never on something unseen */
   function grab(e) {
     var el = e.target && e.target.closest ? e.target.closest("[data-b]") : null;
@@ -521,9 +684,9 @@
   /* ---------- Start, stop, switch ---------- */
   function start(belowOnly) {
     try {
-      vw = window.innerWidth; vh = window.innerHeight;
-      maxRun = vw <= 560 ? 2 : 3;
-      lastY = window.pageYOffset || 0; vy = 0; last = 0; slow = 0;
+      sizeUp();
+      sy = lastY = window.pageYOffset || 0; sx = window.pageXOffset || 0;
+      vy = 0; last = 0; slow = 0; first = true; lastWork = now();
       startAt = now() + (belowOnly ? 0 : START_DELAY);
       plan(belowOnly);
       enabled = true;
@@ -546,8 +709,8 @@
       }
     });
     units = []; pending = []; queue = []; running = [];
-    cursors.forEach(function (c) { if (c) clearTimeout(c.timer); });
-    cursors = [];
+    crew.forEach(function (c) { if (c) clearTimeout(c.timer); });
+    crew = [];
     if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
     overlay = null;
     paint();
